@@ -78,6 +78,26 @@ jobs:
             const org = "montrek-software";
             const deps = [];
 
+            // Public repositories that live on Forgejo; their GitHub copies are
+            // out of date.
+            const forgejoUrl = "https://forgejo.montrek-software.de";
+            const forgejoRepos = ["mt_tools"];
+
+            async function headCommitTime(d) {
+              if (forgejoRepos.includes(d.repo)) {
+                const url = `${forgejoUrl}/api/v1/repos/${d.owner}/${d.repo}/branches/${encodeURIComponent(d.branch)}`;
+                const response = await fetch(url);
+                if (!response.ok) throw new Error(`Forgejo: HTTP ${response.status}`);
+                return (await response.json()).commit.timestamp;
+              }
+              const commit = await github.rest.repos.getCommit({
+                owner: d.owner,
+                repo: d.repo,
+                ref: `heads/${d.branch}`
+              });
+              return commit.data.commit.committer.date;
+            }
+
             function maybe(depRepo, branch) {
               if (branch && branch.trim() !== "") {
                 deps.push({ owner: org, repo: depRepo, branch: branch.trim() });
@@ -105,31 +125,12 @@ jobs:
 
             for (const d of deps) {
               try {
-                // 1) Get branch HEAD SHA
-                const ref = await github.rest.git.getRef({
-                  owner: d.owner,
-                  repo: d.repo,
-                  ref: `heads/${d.branch}`
-                });
-
-                const latestSha = ref.data.object.sha;
-
-                // 2) Get the commit timestamp
-                const commit = await github.rest.repos.getCommit({
-                  owner: d.owner,
-                  repo: d.repo,
-                  ref: latestSha
-                });
-
-                const commitTime = commit.data.commit.committer.date;
+                const commitTime = await headCommitTime(d);
                 core.info(`Checking ${d.repo}/${d.branch}`);
-
-                core.info(` - latestSha: ${latestSha}`);
                 core.info(` - commitTime: ${commitTime}`);
                 core.info(` - lastRunAt: ${lastRunAt}`);
                 core.info(` - newer? ${new Date(commitTime) > new Date(lastRunAt)}`);
 
-                // 3) Compare timestamps
                 if (new Date(commitTime) > new Date(lastRunAt)) {
                   depsChanged = true;
                   break;
@@ -205,12 +206,17 @@ jobs:
 
       - name: Clone mt_tools
         if: inputs.mt_tools_ref != ''
-        uses: actions/checkout@v4
-        with:
-          repository: montrek-software/mt_tools
-          token: ${{ secrets.PAT }}
-          path: ./montrek/montrek/mt_tools
-          ref: ${{ inputs.mt_tools_ref }}
+        # Public on Forgejo. Not actions/checkout, which would send a GitHub
+        # token to that host.
+        env:
+          MT_TOOLS_REF: ${{ inputs.mt_tools_ref }}
+        run: |
+          git init -q ./montrek/montrek/mt_tools
+          cd ./montrek/montrek/mt_tools
+          git remote add origin https://forgejo.montrek-software.de/montrek-software/mt_tools.git
+          git fetch --depth 1 origin "$MT_TOOLS_REF"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --oneline
 
       - name: Clone mt_llm
         if: inputs.mt_llm_ref != ''
